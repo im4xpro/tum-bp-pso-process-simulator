@@ -1,0 +1,25 @@
+[project]
+name = "bpsim"
+version = "0.1.0"
+description = "Business process simulator (TUM BP-PSO)"
+requires-python = ">=3.10"
+dependencies = ["pm4py>=2.7", "pandas"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning", "ignore::UserWarning"]
+
+[tool.pyright]
+venvPath = "."
+venv = ".venv"
