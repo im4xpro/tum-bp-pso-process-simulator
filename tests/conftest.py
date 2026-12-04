@@ -5,9 +5,11 @@ import pytest
 from bpsim.inputs import Inputs
 from bpsim.process_model import ProcessModel
 
-ROOT = Path(__file__).parents[1]
-BPMN = ROOT / "input" / "final_model_annotated_manual.bpmn"
-EVENT_LOG = ROOT / "input" / "bpic2017.csv"
+# Test inputs live in the repository (input/ is gitignored), so the tests also
+# run in CI: the BPMN and a 100-case sample of BPIC 2017 (see data/make_sample.py).
+DATA = Path(__file__).parent / "data"
+BPMN = DATA / "final_model_annotated_manual.bpmn"
+EVENT_LOG = DATA / "bpic2017_sample.csv"
 
 
 @pytest.fixture(scope="session")
