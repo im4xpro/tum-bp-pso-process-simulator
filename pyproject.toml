@@ -3,7 +3,7 @@ name = "bpsim"
 version = "0.1.0"
 description = "Business process simulator (TUM BP-PSO)"
 requires-python = ">=3.10"
-dependencies = ["pm4py>=2.7", "pandas"]
+dependencies = ["pm4py>=2.7", "pandas", "numpy", "scipy"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
