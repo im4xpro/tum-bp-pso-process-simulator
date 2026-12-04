@@ -40,6 +40,7 @@ class TrainingConfig:
     floor: float = 0.01              # share of the frequency model mixed in
     use_case_attributes: bool = False  # add ApplicationType/LoanGoal/RequestedAmount
     align_timeout: float = 10.0
+    history_gateways: tuple[str, ...] | None = None  # None = all; else hybrid
 
 
 def sha256(path: str | Path) -> str:
@@ -88,7 +89,8 @@ def fit(process_model: ProcessModel, traces: Traces, replay: ReplayResult,
     if config.kind == "history":
         spec = feature_spec(process_model, traces, config.use_case_attributes, keep)
         return HistoryBranching.fit(index, samples, spec, traces.attributes, config.l2,
-                                    config.min_samples, config.floor, config.alpha)
+                                    config.min_samples, config.floor, config.alpha,
+                                    config.history_gateways)
     raise ValueError(f"unknown branching kind {config.kind!r}")
 
 
@@ -124,6 +126,7 @@ def to_artifact(model: LearnedBranching, meta: dict[str, Any]) -> dict[str, Any]
         art["kind"] = "history"
         art["history"] = {
             "features": model.spec.to_dict(), "floor": model.floor,
+            "gateways": None if model.gateways is None else sorted(model.gateways),
             "classifiers": {g: {"classes": cls, "weights": W.tolist()}
                             for g, (cls, W) in model.classifiers.items()},
         }
@@ -146,7 +149,7 @@ def from_artifact(art: dict[str, Any], process_model: ProcessModel) -> LearnedBr
     classifiers = {g: (list(c["classes"]), np.array(c["weights"], dtype=float))
                    for g, c in h["classifiers"].items()}
     return HistoryBranching(index, FeatureSpec.from_dict(h["features"]), classifiers, freq,
-                            h["floor"])
+                            h["floor"], h.get("gateways"))
 
 
 def save(path: str | Path, art: dict[str, Any]) -> None:
@@ -169,14 +172,14 @@ def train_or_load(inputs: Inputs, config: TrainingConfig,
         model, _ = train(inputs, config)
         return model
     bpmn_hash, log_hash = sha256(inputs.bpmn_path), sha256(inputs.event_log_path)
-    settings = hashlib.sha256(json.dumps(asdict(config), sort_keys=True).encode()).hexdigest()
+    wanted = json.loads(json.dumps(asdict(config)))  # as stored (tuples become lists)
+    settings = hashlib.sha256(json.dumps(wanted, sort_keys=True).encode()).hexdigest()
     path = Path(cache_dir) / f"{config.kind}-{bpmn_hash[:12]}-{log_hash[:12]}-{settings[:12]}.json"
     if path.exists():
         try:
             art = load(path)
             m = art["meta"]
-            if (m["bpmn_sha256"], m["log_sha256"], m["config"]) == (bpmn_hash, log_hash,
-                                                                     asdict(config)):
+            if (m["bpmn_sha256"], m["log_sha256"], m["config"]) == (bpmn_hash, log_hash, wanted):
                 return from_artifact(art, process_model)
         except (ValueError, KeyError, json.JSONDecodeError):
             pass  # stale or broken cache: retrain below

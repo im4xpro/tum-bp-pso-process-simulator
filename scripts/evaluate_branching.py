@@ -20,6 +20,7 @@ Outputs go to ``--out`` (default output/branching_eval): results.json, report.md
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import pickle
 import time
@@ -43,7 +44,8 @@ from bpsim.core import SimulationConfig, Simulator
 from bpsim.inputs import Inputs
 from bpsim.process_model import ProcessModel
 
-L2_GRID = (1e-4, 1e-3, 1e-2, 1e-1)
+L2_GRID = (1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 1e-1)
+MAX_DECISIONS_PER_CASE = 500  # runaway-loop guard (argmax can loop forever)
 EPS = 1e-12
 
 
@@ -120,8 +122,26 @@ def main() -> None:
                    name: _metrics(models[name], fitting_test, decisions, traces)["pooled"]
                    for name in ("frequency", "history")}}
         if split_name == "random":
-            sim_models = {"uniform": RandomBranching(), "frequency": models["frequency"],
-                          "history": models["history"]}
+            freq, hist = models["frequency"], models["history"]
+            # Hybrid: history only where it reproduces the *validation* cases'
+            # branch shares at least as well as the frequency model in simulation.
+            val_sim = _simulate_all({"frequency": freq, "history": hist}, args, index, val,
+                                    by_case)
+            tvd = {name: {g: float(np.mean([r["branch_share_tvd"][g] for r in runs]))
+                          for g in runs[0]["branch_share_tvd"]}
+                   for name, runs in val_sim["models"].items()}
+            chosen = sorted((g for g in hist.classifiers
+                             if tvd["history"][g] <= tvd["frequency"][g]),
+                            key=lambda g: int(g[1:]))
+            hybrid = copy.copy(hist)
+            hybrid.gateways = frozenset(chosen)
+            res["hybrid"] = {"selected_on": "validation cases, simulation branch-share TVD",
+                             "gateways": chosen, "validation_tvd": tvd}
+            res["classification"]["hybrid"] = _metrics(hybrid, test_s, decisions, traces)
+            print(f"   hybrid gateways (validation): {chosen}", flush=True)
+            sim_models = {"uniform": RandomBranching(), "frequency": freq, "history": hist,
+                          "hybrid": hybrid, "frequency-argmax": _argmax(freq),
+                          "history-argmax": _argmax(hist)}
             res["simulation"] = _simulate_all(sim_models, args, index, test, by_case)
         results["splits"][split_name] = res
 
@@ -129,6 +149,12 @@ def main() -> None:
     (out / "results.json").write_text(json.dumps(results, indent=1, default=str))
     (out / "report.md").write_text(_report(results), encoding="utf-8")
     print(f"done in {results['runtime_s']} s -> {out}")
+
+
+def _argmax(model: LearnedBranching) -> LearnedBranching:
+    m = copy.copy(model)
+    m.routing = "argmax"
+    return m
 
 
 def _split(ordered: list[str]) -> tuple[list[str], list[str], list[str]]:
@@ -198,8 +224,13 @@ class Recorder(BranchingModel):
         self.inner, self.index = inner, index
         self.choices: list[tuple[str, str, str | None]] = []  # case, gateway, key
         self.seconds = 0.0
+        self.per_case: Counter = Counter()
 
     def choose(self, case, decision, rng):
+        self.per_case[case.case_id] += 1
+        if self.per_case[case.case_id] > MAX_DECISIONS_PER_CASE:
+            raise RuntimeError(f"case {case.case_id}: more than {MAX_DECISIONS_PER_CASE} "
+                               f"decisions (endless loop)")
         t = time.perf_counter()
         option = self.inner.choose(case, decision, rng)
         self.seconds += time.perf_counter() - t
@@ -312,16 +343,21 @@ def _report(r: dict) -> str:
         for g in f:
             lines.append(f"| {g} | {f[g]['n']} | {f[g]['log_loss']:.4f} | {h[g]['log_loss']:.4f} "
                          f"| {f[g]['balanced_accuracy']:.4f} | {h[g]['balanced_accuracy']:.4f} |")
+        if "hybrid" in s:
+            lines += ["", f"Hybrid (history only at {', '.join(s['hybrid']['gateways'])}; "
+                          f"selected on {s['hybrid']['selected_on']})"]
         if "simulation" in s:
             sim = s["simulation"]
-            lines += ["", "### Simulation (default group components, branching fitted on train)",
+            lines += ["", "### Simulation (default group components, branching fitted on train; "
+                      "error = run aborted)",
                       "", f"Historical test: {sim['historical_test_mean_decisions_per_case']:.2f}"
                       " decisions per case", "",
                       "| model | seed | finished/arrived | decisions/case | weighted branch TVD "
                       "| mean choose µs |", "|---|---|---|---|---|---|"]
             for name, runs in sim["models"].items():
                 for run in runs:
-                    lines.append(f"| {name} | {run['seed']} | {run['finished']}/{run['arrived']} "
+                    err = " (error)" if run["error"] else ""
+                    lines.append(f"| {name}{err} | {run['seed']} | {run['finished']}/{run['arrived']} "
                                  f"| {run['decisions_per_case']:.2f} | "
                                  f"{run['branch_share_tvd_weighted']:.4f} | "
                                  f"{run['mean_choose_us']:.1f} |")

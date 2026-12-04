@@ -221,3 +221,45 @@ def test_simulated_branch_shares_follow_the_frequency_model(frequency, engine_mo
     sim, log = _simulate(engine_model, frequency, seed=5, cases=300)
     submitted = log[log["concept:name"] == "A_Submitted"]["case:concept:name"].nunique()
     assert 0.55 < submitted / 300 < 0.73
+
+
+# -- routing variants -----------------------------------------------------------------
+
+def test_argmax_routing_picks_the_most_likely_branch(history, engine_model):
+    import copy
+    m = copy.copy(history)
+    m.routing = "argmax"
+    case = Case("1", T0, history=["A_Create Application"])
+    for d in engine_model.decisions():
+        chosen = m.choose(case, d, np.random.default_rng(0))
+        assert chosen == d.options[int(np.argmax(m.probabilities(case, d)))]
+    c.check_branching_model(m, engine_model)
+
+
+def test_hybrid_uses_history_only_at_selected_gateways(own_model, traces, replay, index,
+                                                       engine_model, frequency):
+    hybrid = fit(own_model, traces, replay,
+                 TrainingConfig(history_gateways=("D10",)), index=index)
+    case = Case("1", T0, history=["A_Create Application", "O_Create Offer", "O_Created",
+                                  "O_Sent (mail and online)", "O_Returned"])
+    for d in engine_model.decisions():
+        p = hybrid.probabilities(case, d)
+        if d.gateway == "D10":
+            assert not np.allclose(p, frequency.probabilities(case, d))
+        else:
+            assert np.allclose(p, frequency.probabilities(case, d))
+
+
+def test_hybrid_survives_artifact_and_cache(inputs, monkeypatch, tmp_path, bpmn_path):
+    monkeypatch.setenv("BPSIM_BRANCHING_CACHE", str(tmp_path))
+    monkeypatch.setenv("BPSIM_BRANCHING_GATEWAYS", "D10, D9")
+    first = build(inputs)
+    assert first.gateways == {"D9", "D10"}
+    files = list(tmp_path.glob("history-*.json"))
+    assert len(files) == 1
+    mtime = files[0].stat().st_mtime_ns
+    again = build(inputs)  # must come from the cache, not be retrained
+    assert again.gateways == {"D9", "D10"}
+    assert files[0].stat().st_mtime_ns == mtime and len(list(tmp_path.glob("*.json"))) == 1
+    loaded = from_artifact(json.loads(files[0].read_text()), ProcessModel.from_bpmn(bpmn_path))
+    assert loaded.gateways == {"D9", "D10"}

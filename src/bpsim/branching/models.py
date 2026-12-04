@@ -160,12 +160,17 @@ class LearnedBranching(BranchingModel):
     """Common part: resolve options to branch keys, sample with the engine RNG."""
 
     index: BranchIndex
+    # "sample" (default): draw from the probabilities with the engine RNG.
+    # "argmax": always the most likely branch (deterministic; for comparison).
+    routing: str = "sample"
 
     def probabilities(self, case: Case, decision: Decision) -> np.ndarray:
         raise NotImplementedError
 
     def choose(self, case: Case, decision: Decision, rng: np.random.Generator) -> Option:
         p = self.probabilities(case, decision)
+        if self.routing == "argmax":
+            return decision.options[int(np.argmax(p))]
         return decision.options[int(rng.choice(len(p), p=p))]
 
 
@@ -200,18 +205,23 @@ class HistoryBranching(LearnedBranching):
 
     def __init__(self, index: BranchIndex, spec: FeatureSpec,
                  classifiers: dict[str, tuple[list[str], np.ndarray]],
-                 fallback: FrequencyBranching, floor: float = 0.01):
+                 fallback: FrequencyBranching, floor: float = 0.01,
+                 gateways: Iterable[str] | None = None):
         self.index = index
         self.spec = spec
         self.classifiers = classifiers  # gateway -> (branch keys, W)
         self.fallback = fallback
         self.floor = floor
+        # None = use the classifier wherever one exists; otherwise only at these
+        # decision points (hybrid), the frequency model everywhere else.
+        self.gateways = None if gateways is None else frozenset(gateways)
 
     @classmethod
     def fit(cls, index: BranchIndex, samples: Sequence, spec: FeatureSpec,
             attributes: dict[str, dict[str, Any]] | None = None,
             l2: float | dict[str, float] = 1e-3, min_samples: int = 30,
-            floor: float = 0.01, alpha: float = 1.0) -> HistoryBranching:
+            floor: float = 0.01, alpha: float = 1.0,
+            gateways: Iterable[str] | None = None) -> HistoryBranching:
         fallback = FrequencyBranching.fit(index, samples, alpha)
         attributes = attributes or {}
         by_gateway: dict[str, list] = {}
@@ -227,13 +237,13 @@ class HistoryBranching(LearnedBranching):
             X, y, w = _design(rows, spec, attributes, classes)
             reg = l2.get(gateway, 1e-3) if isinstance(l2, dict) else l2
             classifiers[gateway] = (classes, fit_softmax(X, y, len(classes), reg, w))
-        return cls(index, spec, classifiers, fallback, floor)
+        return cls(index, spec, classifiers, fallback, floor, gateways)
 
     def model_probabilities(self, gateway: str, history: Sequence[str],
                             attributes: dict[str, Any] | None,
                             keys: Sequence[str | None]) -> np.ndarray | None:
         entry = self.classifiers.get(gateway)
-        if entry is None:
+        if entry is None or (self.gateways is not None and gateway not in self.gateways):
             return None
         classes, W = entry
         p_cls = dict(zip(classes, softmax_proba(W, self.spec.vector(history, attributes))))
