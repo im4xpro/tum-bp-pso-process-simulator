@@ -121,8 +121,11 @@ def test_missing_and_unknown_attribute_values(own_model):
 
 def test_activities_outside_the_model_are_ignored(own_model):
     spec = feature_spec(own_model, None, False)
-    assert np.array_equal(spec.vector(["A_Create Application", "W_Assess potential fraud"]),
-                          spec.vector(["A_Create Application"]) + _length_shift(spec, 1, 2))
+    # allclose, not array_equal: log1p(1) + (log1p(2) - log1p(1)) need not round
+    # to exactly log1p(2); on Linux CI it differs in the last bit.
+    assert np.allclose(spec.vector(["A_Create Application", "W_Assess potential fraud"]),
+                       spec.vector(["A_Create Application"]) + _length_shift(spec, 1, 2),
+                       rtol=0, atol=1e-12)
 
 
 def _length_shift(spec, n_before, n_after):
